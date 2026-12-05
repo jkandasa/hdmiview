@@ -21,8 +21,10 @@
   #main { flex: 1; min-height: 0; display: flex; }
   /* Fit: the image box fills the whole area and object-fit scales the
      picture up or down, keeping the aspect ratio (page and fullscreen). */
-  #wrap { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; padding: 10px; box-sizing: border-box; }
+  #wrap { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; padding: 10px; box-sizing: border-box; }
   #video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #offline { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #000c; color: #ddd; font-size: 18px; pointer-events: none; }
+  #offline[hidden] { display: none; }
   /* 1:1: the size is set from JS (one video pixel per screen pixel);
      margin: auto centres it when smaller and still allows scrolling. */
   #wrap.native { overflow: auto; }
@@ -53,6 +55,7 @@
   #toast a { color: #9cf; }
   #panel { width: 320px; overflow-y: auto; background: #1a1a1a; border-left: 1px solid #2a2a2a; padding: 4px 14px 14px; box-sizing: border-box; }
   #panel[hidden] { display: none; }
+  #devRow[hidden] { display: none; }
   #panel h3 { margin: 16px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #8ab; }
   .row { display: grid; grid-template-columns: 90px 1fr auto; gap: 6px; align-items: center; margin: 6px 0; }
   .row select, .row input[type=range] { width: 100%; box-sizing: border-box; }
@@ -63,6 +66,7 @@
   .meter { height: 8px; background: #2a2a2a; border-radius: 3px; overflow: hidden; }
   .meter div { height: 100%; width: 0; background: linear-gradient(90deg, #3a3 70%, #cc3 85%, #c33); transition: width 60ms linear; }
   .hint { font-size: 12px; color: #888; margin: 4px 0; }
+  #ver { margin: 0 0 8px; font: 12px/1.55 ui-monospace, monospace; color: #bbb; white-space: pre; }
 </style>
 </head>
 <body>
@@ -79,9 +83,10 @@
   <span id="stats">connecting…</span>
 </div>
 <div id="main">
-  <div id="wrap"><img id="video" alt="HDMI capture"></div>
+  <div id="wrap"><img id="video" alt="HDMI capture"><div id="offline" hidden>Device not available</div></div>
   <div id="panel" hidden>
     <h3>Video</h3>
+    <div class="row" id="devRow" hidden><label for="dev">Device</label><select id="dev"></select><span></span></div>
     <div class="row"><label for="fmt">Format</label><select id="fmt"></select><span></span></div>
     <div class="row"><label for="res">Resolution</label><select id="res"></select><span></span></div>
     <div class="row"><label for="rate">Frame rate</label><select id="rate"></select><span></span></div>
@@ -151,6 +156,9 @@
     <div class="flabel">Snapshots</div>
     <div class="folder"><input id="snapDir" spellcheck="false"><button id="snapDirSave">Save</button></div>
     <div class="msg" id="dirMsg"></div>
+
+    <h3>Version</h3>
+    <pre id="ver">loading…</pre>
   </div>
 </div>
 <div id="toast"></div>
@@ -207,7 +215,7 @@ applyView();
 $("setBtn").onclick = () => {
   const p = $("panel"); p.hidden = !p.hidden;
   $("setBtn").classList.toggle("on", !p.hidden);
-  if (!p.hidden) { loadVideo(); loadControls(); loadSnapshots(); loadFolders(); }
+  if (!p.hidden) { loadVideo(); loadControls(); loadSnapshots(); loadFolders(); loadVersion(); }
 };
 
 // ---------------- video settings ----------------
@@ -239,15 +247,38 @@ function refreshVideoForm(cur) {
   }[f] || "";
 }
 
+let loadingVideo = false;
 async function loadVideo() {
+  loadingVideo = true;
   try {
     const v = await api("/api/video");
     modes = v.modes;
     $("qual").value = v.mode.quality || 90; $("qualVal").textContent = $("qual").value;
     refreshVideoForm({ format: v.mode.format, size: v.mode.width + "x" + v.mode.height, fps: v.mode.fps });
-    setMsg("videoMsg", "Device " + v.device);
+    const devs = v.devices || [];
+    $("devRow").hidden = devs.length < 2;
+    if (devs.length > 1) {
+      fillSelect($("dev"), devs.map(d => [d.id, d.label || d.name]), v.selected);
+      setMsg("videoMsg", "");
+    } else {
+      setMsg("videoMsg", "Device " + (v.name || v.device));
+    }
   } catch (e) { setMsg("videoMsg", e.message, true); }
+  loadingVideo = false;
 }
+$("dev").onchange = async () => {
+  if (loadingVideo) return;
+  $("dev").disabled = true;
+  try {
+    await api("/api/devices", { id: $("dev").value });
+    await loadVideo();
+    await loadControls();
+  } catch (e) {
+    setMsg("videoMsg", e.message, true);
+    await loadVideo();
+  }
+  $("dev").disabled = false;
+};
 $("fmt").onchange = () => refreshVideoForm({ size: $("res").value, fps: $("rate").value });
 $("res").onchange = () => refreshVideoForm({ fps: $("rate").value });
 $("qual").oninput = () => $("qualVal").textContent = $("qual").value;
@@ -649,11 +680,34 @@ $("snapDirSave").onclick = () => saveFolder("snapshots", $("snapDir"));
 $("recDir").onkeydown = e => { if (e.key === "Enter") $("recDirSave").click(); };
 $("snapDir").onkeydown = e => { if (e.key === "Enter") $("snapDirSave").click(); };
 
+// ---------------- version ----------------
+async function loadVersion() {
+  const line = (k, v) => k.padEnd(12) + (v || "unknown");
+  try {
+    const v = await api("/api/version");
+    $("ver").textContent = [
+      line("version:", v.version),
+      line("commit:", v.commit),
+      line("build date:", v.buildDate),
+      line("go version:", v.goVersion),
+      line("os/arch:", v.platform),
+    ].join("\n");
+  } catch (e) { $("ver").textContent = e.message; }
+}
+
 // ---------------- stats ----------------
 setInterval(async () => {
   try {
     const s = await api("/stats");
     if (s.recording !== !!recState?.active) pollRec();
+    if (s.deviceError) {
+      $("offline").hidden = false;
+      $("offline").title = s.deviceError;
+      $("stats").textContent = "Device not available";
+      return;
+    }
+    $("offline").hidden = true;
+    $("offline").title = "";
     const m = s.mode;
     const buf = ctx ? ` · audio buffer ${Math.round((wr - rd) / RATE * 1000)} ms` : "";
     $("stats").textContent = `${m.format} ${m.width}x${m.height} · ${s.fps} fps · ${(s.kbps / 1000).toFixed(1)} Mbit/s · audio ${s.audio ? "live" : "off"}${buf} · viewers ${s.videoClients}`;

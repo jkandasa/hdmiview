@@ -9,9 +9,6 @@ import (
 	"image"
 	"image/jpeg"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -164,33 +161,6 @@ func cstr(b []byte) string {
 		b = b[:i]
 	}
 	return string(b)
-}
-
-// findVideoDevice returns the capture node of the first device whose name
-// contains match (each UVC device also exposes a metadata node, which has a
-// higher index, so the lowest index is the capture node).
-func findVideoDevice(match string) (string, error) {
-	nodes, _ := filepath.Glob("/sys/class/video4linux/video*")
-	best, bestNum := "", -1
-	for _, n := range nodes {
-		name, err := os.ReadFile(filepath.Join(n, "name"))
-		if err != nil || !strings.Contains(string(name), match) {
-			continue
-		}
-		idx, _ := os.ReadFile(filepath.Join(n, "index"))
-		if strings.TrimSpace(string(idx)) != "0" {
-			continue
-		}
-		var num int
-		fmt.Sscanf(filepath.Base(n), "video%d", &num)
-		if bestNum < 0 || num < bestNum {
-			best, bestNum = "/dev/"+filepath.Base(n), num
-		}
-	}
-	if best == "" {
-		return "", fmt.Errorf("no video device matching %q", match)
-	}
-	return best, nil
 }
 
 // ---------------------------------------------------------------- enumeration

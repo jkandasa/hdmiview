@@ -20,7 +20,19 @@ type videoStream interface {
 	close()
 }
 
+// captureDevice is one HDMI capture dongle the page can select. Video and
+// Audio are the backend strings passed to openVideo and runAudio.
+type captureDevice struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Label string `json:"label"`
+	Video string `json:"video"`
+	Audio string `json:"audio,omitempty"`
+}
+
 type captureBackend interface {
+	// devices lists the capture dongles currently connected.
+	devices() ([]captureDevice, error)
 	// videoDevice resolves the video device to use (path or name).
 	videoDevice() (string, error)
 	listModes(dev string) ([]videoModeInfo, error)

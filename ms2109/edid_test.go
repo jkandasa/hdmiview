@@ -8,7 +8,7 @@ import (
 )
 
 func stockEDID(t *testing.T) (img, edid []byte) {
-	img, err := os.ReadFile("../backups/original-eeprom.bin")
+	img, err := os.ReadFile("../firmware/factory/ms2109-factory-eeprom.bin")
 	if err != nil {
 		t.Skip("no backup image")
 	}

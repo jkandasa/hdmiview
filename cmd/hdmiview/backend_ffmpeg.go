@@ -61,27 +61,57 @@ func (b *ffmpegBackend) listDevices() []ffDevice {
 	return devs
 }
 
-// device finds a device by name, listing again if it is not known yet.
+// device finds a device by alternative name or friendly name, listing again
+// if it is not known yet.
 func (b *ffmpegBackend) device(kind, name string) (ffDevice, error) {
 	b.mu.Lock()
 	devs := b.devs
 	b.mu.Unlock()
-	for _, d := range devs {
-		if d.Kind == kind && d.Name == name {
-			return d, nil
-		}
+	if d, ok := findFFDevice(devs, kind, name); ok {
+		return d, nil
 	}
 	return pickDevice(b.listDevices(), kind, name, nil)
 }
 
+func (b *ffmpegBackend) devices() ([]captureDevice, error) {
+	devs := pairFF(b.listDevices(),
+		[]string{b.match, "MS2109", "USB Video"},
+		[]string{b.match, "MS2109", "USB Digital Audio"},
+		b.video, b.audio)
+	if len(devs) == 0 {
+		return nil, fmt.Errorf("no video device matching %q", b.match)
+	}
+	return devs, nil
+}
+
 func (b *ffmpegBackend) videoDevice() (string, error) {
-	d, err := pickDevice(b.listDevices(), "video", b.video, []string{b.match, "MS2109", "USB Video"})
-	return d.Name, err
+	devs, err := b.devices()
+	if err != nil {
+		return "", err
+	}
+	d, err := chooseDevice(devs, b.video)
+	if err != nil {
+		return "", err
+	}
+	return d.Video, nil
 }
 
 func (b *ffmpegBackend) audioDevice() (string, error) {
-	d, err := pickDevice(b.listDevices(), "audio", b.audio, []string{b.match, "MS2109", "USB Digital Audio"})
-	return d.Name, err
+	if b.audio == "none" {
+		return "", errors.New("audio disabled")
+	}
+	devs, err := b.devices()
+	if err != nil {
+		return "", err
+	}
+	d, err := chooseDevice(devs, b.video)
+	if err != nil {
+		return "", err
+	}
+	if d.Audio == "" {
+		return "", fmt.Errorf("no audio device for %s", d.Name)
+	}
+	return d.Audio, nil
 }
 
 // input returns the ffmpeg input arguments selecting device d.

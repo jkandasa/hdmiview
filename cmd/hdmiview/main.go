@@ -264,7 +264,25 @@ func main() {
 	if err != nil {
 		fatal("capture backend", "error", err)
 	}
-	devicePath := be.videoDevice
+	if *videoDev != "" { // explicit flag wins over the saved device
+		devs, lerr := be.devices()
+		if lerr != nil {
+			// Nothing is plugged in yet. Keep the flag so a later replug can match it.
+			if err := st.setDevice(*videoDev); err != nil {
+				slog.Error("saving settings failed", "error", err)
+			}
+		} else if d, ok := matchDevice(devs, *videoDev); ok {
+			if err := st.setDevice(d.ID); err != nil {
+				slog.Error("saving settings failed", "error", err)
+			}
+		} else {
+			fatal("video device not found", "video", *videoDev)
+		}
+	}
+	currentDevice := func() (captureDevice, []captureDevice, error) {
+		id, _ := st.getDevice()
+		return resolveDevice(be, id)
+	}
 
 	video := newHub(1)
 	audio := newHub(50) // 0.5 s of 10 ms chunks
@@ -274,11 +292,19 @@ func main() {
 	}
 	rec := newRecorder(recStore, video, recAudio)
 
+	var deviceErr atomic.Value // last video-capture failure; empty while frames flow
+	deviceErr.Store("")
 	go runWhileWatched("video", video, func(stop <-chan struct{}, started func(attrs ...any)) error {
-		dev, err := devicePath()
-		if err != nil {
+		fail := func(err error) error {
+			deviceErr.Store(err.Error())
 			return err
 		}
+		id, devChanged := st.getDevice()
+		d, _, err := resolveDevice(be, id)
+		if err != nil {
+			return fail(err)
+		}
+		dev := d.Video
 		mode, changed := st.get()
 		if modes, err := be.listModes(dev); err == nil {
 			if fit := fitMode(mode, modes); fit != mode {
@@ -288,7 +314,7 @@ func main() {
 		}
 		v, err := be.openVideo(dev, mode)
 		if err != nil {
-			return err
+			return fail(err)
 		}
 		defer v.close()
 		for {
@@ -297,13 +323,16 @@ func main() {
 				return nil
 			case <-changed:
 				return nil // reopen with the new mode
+			case <-devChanged:
+				return nil // reopen on the selected device
 			default:
 			}
 			frame, err := v.next()
 			if err != nil {
-				return err
+				return fail(err)
 			}
 			if frame != nil {
+				deviceErr.Store("")
 				started("device", dev, "format", mode.Format, "width", mode.Width, "height", mode.Height, "fps", mode.FPS)
 				video.publish(frame)
 			}
@@ -312,10 +341,15 @@ func main() {
 
 	if *audioDev != "none" {
 		go runWhileWatched("audio", audio, func(stop <-chan struct{}, started func(attrs ...any)) error {
-			dev, err := be.audioDevice()
+			id, devChanged := st.getDevice()
+			d, _, err := resolveDevice(be, id)
 			if err != nil {
 				return err
 			}
+			if d.Audio == "" {
+				return fmt.Errorf("no audio device for %s", d.Name)
+			}
+			dev := d.Audio
 			// report "started" once the first audio chunk arrives
 			before := audio.counter.Load()
 			watching := make(chan struct{})
@@ -335,9 +369,33 @@ func main() {
 					}
 				}
 			}()
-			return be.runAudio(dev, audio, stop)
+			// A device change must stop arecord; runWhileWatched then reopens it.
+			stopAudio := make(chan struct{})
+			finished := make(chan struct{})
+			go func() {
+				select {
+				case <-stop:
+					close(stopAudio)
+				case <-devChanged:
+					close(stopAudio)
+				case <-finished:
+				}
+			}()
+			defer close(finished)
+			return be.runAudio(dev, audio, stopAudio)
 		})
 	}
+
+	http.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
+		b := cli.Info()
+		writeJSON(w, map[string]string{
+			"version":   b.Version,
+			"commit":    b.Commit,
+			"buildDate": b.BuildDate,
+			"goVersion": b.GoVersion,
+			"platform":  b.Platform,
+		})
+	})
 
 	http.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -486,18 +544,56 @@ func main() {
 	// --- settings API ---
 
 	http.HandleFunc("GET /api/video", func(w http.ResponseWriter, r *http.Request) {
-		dev, err := devicePath()
+		d, devs, err := currentDevice()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		modes, err := be.listModes(dev)
+		modes, err := be.listModes(d.Video)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		mode, _ := st.get()
-		writeJSON(w, map[string]any{"device": dev, "mode": mode, "modes": modes})
+		writeJSON(w, map[string]any{
+			"device": d.Video, "name": d.Label, "selected": d.ID,
+			"devices": devs, "mode": mode, "modes": modes,
+		})
+	})
+
+	http.HandleFunc("POST /api/devices", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		devs, err := be.devices()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		var chosen *captureDevice
+		for i := range devs {
+			if devs[i].ID == req.ID || devs[i].Video == req.ID {
+				chosen = &devs[i]
+				break
+			}
+		}
+		if chosen == nil {
+			http.Error(w, "unknown device", http.StatusBadRequest)
+			return
+		}
+		if rec.status()["active"] == true {
+			http.Error(w, "stop the recording before changing the device", http.StatusConflict)
+			return
+		}
+		if err := st.setDevice(chosen.ID); err != nil {
+			slog.Error("saving settings failed", "error", err)
+		}
+		slog.Info("capture device changed", "device", chosen.Label, "video", chosen.Video)
+		writeJSON(w, map[string]any{"selected": chosen.ID, "name": chosen.Label, "devices": devs})
 	})
 
 	http.HandleFunc("POST /api/video", func(w http.ResponseWriter, r *http.Request) {
@@ -509,12 +605,12 @@ func main() {
 		if m.Quality == 0 {
 			m.Quality = *quality
 		}
-		dev, err := devicePath()
+		d, _, err := currentDevice()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		modes, err := be.listModes(dev)
+		modes, err := be.listModes(d.Video)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -535,12 +631,12 @@ func main() {
 	})
 
 	http.HandleFunc("GET /api/controls", func(w http.ResponseWriter, r *http.Request) {
-		dev, err := devicePath()
+		d, _, err := currentDevice()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		ctrls, err := be.listControls(dev)
+		ctrls, err := be.listControls(d.Video)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -558,12 +654,12 @@ func main() {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		dev, err := devicePath()
+		d, _, err := currentDevice()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		ctrls, err := be.listControls(dev)
+		ctrls, err := be.listControls(d.Video)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
@@ -584,7 +680,7 @@ func main() {
 				http.Error(w, fmt.Sprintf("%s: value %d not allowed (%d..%d)", c.Name, value, c.Min, c.Max), http.StatusBadRequest)
 				return
 			}
-			got, err := be.setControl(dev, c.ID, value)
+			got, err := be.setControl(d.Video, c.ID, value)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -694,6 +790,7 @@ func main() {
 			"audioClients": audio.count(),
 			"mode":         mode,
 			"recording":    rec.status()["active"],
+			"deviceError":  deviceErr.Load(),
 		})
 	})
 

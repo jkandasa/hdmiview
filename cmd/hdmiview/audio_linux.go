@@ -1,37 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
 )
-
-// findAudioCard returns the ALSA id of the first card whose /proc/asound/cards
-// entry contains match.
-func findAudioCard(match string) (string, error) {
-	f, err := os.Open("/proc/asound/cards")
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		// " 2 [MS2109         ]: USB-Audio - MS2109"
-		if !strings.Contains(line, match) {
-			continue
-		}
-		if i, j := strings.Index(line, "["), strings.Index(line, "]"); i >= 0 && j > i {
-			return "plughw:CARD=" + strings.TrimSpace(line[i+1:j]) + ",DEV=0", nil // plughw converts if the firmware offers another format
-		}
-	}
-	return "", fmt.Errorf("no ALSA card matching %q", match)
-}
 
 // runAudioUntil streams raw PCM from arecord into hub until stop closes
 // (returns nil) or arecord fails.

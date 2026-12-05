@@ -13,11 +13,13 @@ import (
 // settings holds the active video mode, persists it, and notifies the
 // capture loop when it changes.
 type settings struct {
-	mu      sync.Mutex
-	path    string
-	video   videoMode
-	folders folders
-	changed chan struct{}
+	mu         sync.Mutex
+	path       string
+	video      videoMode
+	folders    folders
+	device     string // selected capture device id; empty means the first match
+	changed    chan struct{}
+	devChanged chan struct{}
 }
 
 type folders struct {
@@ -28,6 +30,7 @@ type folders struct {
 type savedSettings struct {
 	Video   videoMode `json:"video"`
 	Folders folders   `json:"folders"`
+	Device  string    `json:"device,omitempty"`
 }
 
 func defaultSettingsPath() string {
@@ -39,7 +42,7 @@ func defaultSettingsPath() string {
 }
 
 func loadSettings(path string, fallback videoMode, fallbackFolders folders) *settings {
-	s := &settings{path: path, video: fallback, folders: fallbackFolders, changed: make(chan struct{})}
+	s := &settings{path: path, video: fallback, folders: fallbackFolders, changed: make(chan struct{}), devChanged: make(chan struct{})}
 	if path == "" {
 		return s
 	}
@@ -61,6 +64,7 @@ func loadSettings(path string, fallback videoMode, fallbackFolders folders) *set
 	if saved.Folders.Snapshots != "" {
 		s.folders.Snapshots = saved.Folders.Snapshots
 	}
+	s.device = saved.Device
 	return s
 }
 
@@ -75,6 +79,25 @@ func (s *settings) set(m videoMode) error {
 	s.video = m
 	close(s.changed)
 	s.changed = make(chan struct{})
+	s.mu.Unlock()
+	return s.save()
+}
+
+func (s *settings) getDevice() (string, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.device, s.devChanged
+}
+
+func (s *settings) setDevice(id string) error {
+	s.mu.Lock()
+	if s.device == id {
+		s.mu.Unlock()
+		return nil
+	}
+	s.device = id
+	close(s.devChanged)
+	s.devChanged = make(chan struct{})
 	s.mu.Unlock()
 	return s.save()
 }
@@ -97,7 +120,7 @@ func (s *settings) save() error {
 		return nil
 	}
 	s.mu.Lock()
-	data, _ := json.MarshalIndent(savedSettings{Video: s.video, Folders: s.folders}, "", "  ")
+	data, _ := json.MarshalIndent(savedSettings{Video: s.video, Folders: s.folders, Device: s.device}, "", "  ")
 	s.mu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err

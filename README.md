@@ -64,37 +64,44 @@ against `SHA256SUMS`.
 
 ## Build
 
-Building needs Go 1.27 or newer (and Apple's command line tools for the macOS
-builds, which use cgo).
+Building needs Go 1.27 or newer. `make dist` cross-compiles Linux, Windows,
+and macOS from one machine (`CGO_ENABLED=0`).
 
 ```sh
 make            # builds bin/hdmiview and bin/ms2109tool
 make test
-make dist       # Linux and Windows release archives in dist/
-make dist DIST_TARGETS="darwin/amd64 darwin/arm64"   # on macOS (needs cgo)
+make dist       # release archives for every target, in dist/
 ```
+
+macOS HID (`ms2109tool`, and picture controls in `hdmiview`) uses IOKit and
+needs cgo, so those calls are unavailable in the cross-compiled archives.
+Build that binary on macOS with `CGO_ENABLED=1 go build -o bin/ms2109tool ./cmd/ms2109tool`.
 
 `make` builds slim binaries: `-trimpath` (no local paths) and
 `-ldflags "-s -w"` (no symbol table or debug info), about a third smaller
 than a plain `go build`. Release archives are built the same way.
 
-The version comes from `git describe`. Check it with `--version`:
+The version is the nearest `v*` tag (`git describe`). With no such tag it is
+`1.0.0-devel`. Check it with `--version`:
 
 ```
 $ hdmiview --version
-hdmiview v1.0.0
+hdmiview 1.0.0-devel
   commit:     1a2b3c4
   built:      2026-10-31T17:35:57Z
   go version: go1.27.0
   platform:   linux/amd64
 ```
 
+A tagged release reports that tag, for example `v1.0.0`.
+
 ## Releasing
 
-- Every push to `main` deletes and recreates the `devel` pre-release, with its
-  `devel` tag moved to the pushed commit.
+- Every push to `main` deletes and recreates the `devel` pre-release. Those
+  binaries are version `1.0.0-devel`, and the `devel` tag moves to the pushed
+  commit.
 - Pushing a tag such as `v1.0.0` creates a release for it, with notes since the
-  previous `v*` tag. Tags with a suffix (`v1.1.0-rc1`) become pre-releases.
+  previous `v*` tag.
 
 ```sh
 git tag v1.0.0 && git push origin v1.0.0
@@ -169,12 +176,12 @@ in 2 second fragments and stay playable if recording is interrupted.
 | `--listen`                              | `127.0.0.1:8080`                   | HTTP address. Use `0.0.0.0:8080` to allow other machines on the network.                          |
 | `--video`                               | auto-detect                        | Linux: V4L2 device, e.g. `/dev/video0`. Windows/macOS: device name, e.g. `USB Video`              |
 | `--audio`                               | auto-detect                        | Linux: ALSA device. Windows/macOS: device name. `none` disables audio                             |
-| `--match`                               | `MS2109`                           | Device name used for auto-detection                                                               |
+| `--match`                               | `MS2109`                           | Device name used for auto-detection. When several match, the page lets you choose.                |
 | `--format` `--width` `--height` `--fps` | `MJPG` 1920×1080 30                | Initial video mode. Overrides the saved mode.                                                     |
 | `--quality`                             | `90`                               | JPEG quality used for YUYV                                                                        |
 | `--recordings`                          | `~/Videos/hdmiview`                | Folder for recordings. Overrides the saved folder.                                                |
 | `--snapshots`                           | `~/Pictures/hdmiview`              | Folder for snapshots. Overrides the saved folder.                                                 |
-| `--settings`                            | `~/.config/hdmiview/settings.json` | Where the video mode and folders are remembered. `""` disables saving.                            |
+| `--settings`                            | `~/.config/hdmiview/settings.json` | Where the video mode, selected device and folders are remembered. `""` disables saving.           |
 | `--log-level`                           | `warning`                          | `debug`, `info`, `warning` (or `warn`) or `error`. The startup URL and "device found" always show |
 | `--log-format`                          | `console`                          | `console` (zap development style) or `json` (zap production style)                                |
 | `--version`                             |                                    | Print version and exit                                                                            |
@@ -234,7 +241,7 @@ Run `ms2109tool <command> --help` for the flags of a command.
 ### Back up first
 
 ```sh
-./bin/ms2109tool backup --xdata backups/original-xdata.bin backups/original-eeprom.bin
+./bin/ms2109tool backup --xdata firmware/factory/ms2109-factory-xdata.bin firmware/factory/ms2109-factory-eeprom.bin
 ```
 
 Keep that file somewhere safe. It is the only way back to the factory firmware.
@@ -242,15 +249,15 @@ Keep that file somewhere safe. It is the only way back to the factory firmware.
 ### Patch and flash
 
 ```sh
-./bin/ms2109tool build-pro backups/original-eeprom.bin firmware/ms2109-pro.bin
-./bin/ms2109tool diff backups/original-eeprom.bin firmware/ms2109-pro.bin
-./bin/ms2109tool flash --backup backups/preflash.bin firmware/ms2109-pro.bin
+./bin/ms2109tool build-pro firmware/factory/ms2109-factory-eeprom.bin firmware/ms2109-pro.bin
+./bin/ms2109tool diff firmware/factory/ms2109-factory-eeprom.bin firmware/ms2109-pro.bin
+./bin/ms2109tool flash --backup preflash.bin firmware/ms2109-pro.bin
 ```
 
 Replug the dongle to boot the new firmware. To go back:
 
 ```sh
-./bin/ms2109tool flash backups/original-eeprom.bin
+./bin/ms2109tool flash firmware/factory/ms2109-factory-eeprom.bin
 ```
 
 `flash` reads the EEPROM before writing and writes only the bytes that differ.
@@ -293,9 +300,9 @@ deliver at 30 fps.
 Changing the preferred mode makes the source send what is actually captured:
 
 ```sh
-./bin/ms2109tool edid backups/original-eeprom.bin            # show the current EDID
+./bin/ms2109tool edid firmware/factory/ms2109-factory-eeprom.bin            # show the current EDID
 ./bin/ms2109tool build-pro --edid-preferred 720p60 \
-    backups/original-eeprom.bin firmware/ms2109-pro-720p60.bin
+    firmware/factory/ms2109-factory-eeprom.bin firmware/ms2109-pro-720p60.bin
 ./bin/ms2109tool edid firmware/ms2109-pro-720p60.bin         # check before flashing
 ```
 
@@ -318,7 +325,7 @@ source so it reads the new EDID. On Linux sources, check with
 
 | Situation                                                      | What to do                                                                                                                              |
 | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| New firmware works badly, but the dongle still shows up on USB | `./bin/ms2109tool flash backups/original-eeprom.bin`, then replug                                                                       |
+| New firmware works badly, but the dongle still shows up on USB | `./bin/ms2109tool flash firmware/factory/ms2109-factory-eeprom.bin`, then replug                                                                       |
 | A flash was interrupted                                        | `flash` invalidates the image header first, so the chip boots from its mask ROM only. The HID interface still works: run `flash` again. |
 | The dongle no longer shows up on USB                           | Reprogram the EEPROM directly, see below                                                                                                |
 
@@ -333,7 +340,7 @@ The firmware lives in a **24C16** I²C EEPROM (2 KiB, SOIC-8, I²C addresses
 2. Power the EEPROM at **2.5 V**. At 3.3 V the MS2109 is back-powered through
    the board and disturbs the I²C bus.
 3. Tie **WP (pin 7) to ground**. The MS2109 normally drives it (GPIO5).
-4. Write your 2048-byte backup (e.g. `backups/original-eeprom.bin`) as a 24C16
+4. Write your 2048-byte backup (e.g. `firmware/factory/ms2109-factory-eeprom.bin`) as a 24C16
    and read it back to verify.
 
 **Off board**: desolder the EEPROM, program it with any 24Cxx programmer (for
@@ -375,16 +382,17 @@ HID protocol: 9-byte feature reports. `0xB5`/`0xB6` read and write XDATA,
 Flashing firmware can make a device unusable. Back up first, and use this at
 your own risk.
 
-`backups/` and `firmware/` hold files from the device this was developed on.
-`backups/` contains the stock EEPROM
-firmware (`original-eeprom.bin`, version 20072901), a 64 KiB XDATA RAM dump
-taken while it was running, and the EEPROM contents saved before each flash.
-`firmware/` contains the images built from it with `build-pro`:
-`ms2109-pro-1080p30.bin` is the one in use (preferred EDID mode 1080p30),
-`ms2109-pro-nochan.bin` is the same without the EDID change, and
-`ms2109-pro-mine.bin` is the earlier build with swapped audio channels. The tests use these files. They are only
-known to match that one device, so always back up your own dongle before
-flashing.
+`firmware/` holds the images for the device this was developed on.
+`firmware/factory/ms2109-factory-eeprom.bin` is the factory EEPROM
+(version 20072901). The custom images built from it with `build-pro` sit
+next to that directory: `ms2109-pro-1080p30.bin` is the one in use
+(preferred EDID mode 1080p30), `ms2109-pro-nochan.bin` is the same without
+the EDID change, and `ms2109-pro-mine.bin` is the earlier build with swapped
+audio channels. `firmware/factory/` also holds two 64 KiB XDATA RAM dumps
+taken while that firmware was running (`ms2109-factory-xdata.bin` on
+2026-10-31 and `ms2109-factory-xdata-20261204.bin` on 2026-12-04; the loaded
+code matches, the working RAM does not). The tests use these files. They are only known to
+match that one device, so always back up your own dongle before flashing.
 
 ## License
 

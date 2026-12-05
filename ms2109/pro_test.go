@@ -68,11 +68,11 @@ func (m *mini8051) run(stopAt int) error {
 }
 
 func loadBackups(t *testing.T) ([]byte, []byte) {
-	img, err := os.ReadFile("../backups/original-eeprom.bin")
+	img, err := os.ReadFile("../firmware/factory/ms2109-factory-eeprom.bin")
 	if err != nil {
 		t.Skip("no backup image")
 	}
-	ram, err := os.ReadFile("../backups/original-xdata.bin")
+	ram, err := os.ReadFile("../firmware/factory/ms2109-factory-xdata.bin")
 	if err != nil {
 		t.Skip("no xdata dump")
 	}
